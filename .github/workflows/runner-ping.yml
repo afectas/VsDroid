@@ -1,0 +1,13 @@
+name: runner-ping
+
+on:
+  push:
+    paths:
+      - '.github/workflows/runner-ping.yml'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: [self-hosted, linux, arm64]
+    steps:
+      - run: uname -a; echo "PATH=$PATH"; command -v java node npm cargo rustc gradle || true; java -version 2>&1 | head -2; node -v; cargo --version
