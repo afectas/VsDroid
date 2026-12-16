@@ -1,31 +1,25 @@
 # Política de extensiones
 
-vsdroid no tiene sistema de extensiones. Esa decisión es estructural, no una preferencia de UI.
+vsdroid no incluye marketplace ni sistema de extensiones ejecutables.
 
-## Prohibido en la arquitectura
+## Qué se incluye
 
-- Cargar código de terceros en tiempo de ejecución (JS, wasm, dex dinámico, `.so` descargados).
-- Mantener un proceso host de extensiones o un protocolo de activación de contribuciones.
-- Marketplace, catálogo de extensiones, instalación o recomendaciones.
-- Webviews cargando código remoto o de terceros para aportar funcionalidad tipo extensión. (La UI propia empaquetada en `assets/web` como asset estático de la app no es un mecanismo de extensión.)
-- Extensiones integradas empaquetadas como complementos desacoplables.
+Solo extensiones integradas **declarativas** del árbol de VS Code, stageadas en `.build/web/extensions` durante el build:
+
+- `sin main` y `sin browser` (no tienen código ejecutable);
+- sin contribuciones `debuggers`, `terminal` ni `typescriptServerPlugins`.
+
+En la práctica: temas (`theme-defaults`, `theme-seti`, temas de iconos), gramáticas TextMate, configuración de lenguajes, snippets y otros aportes puramente declarativos. La lista exacta la determina `scripts/apply-vscode-overlay.py` en cada build y queda embebida en el bundle como `builtinExtensions`.
+
+## Qué no se incluye
+
+- `extensionsGallery` en `product.json` (no hay instalación desde marketplace).
+- Extensiones con `main` o `browser` (requieren extension host y código JS que no se empaqueta).
+- Extensiones de depuración, terminal o servidores de lenguaje TypeScript.
+- Red: las peticiones externas del WebView se bloquean; la app es offline por diseño en la Fase 1.
 
 ## Consecuencias
 
-- Toda capacidad (lenguajes, búsqueda, edición, herramientas) se compila dentro de la APK.
-- El frontend TypeScript es código propio del proyecto, empaquetado con esbuild en tiempo de build y servido desde `file:///android_asset/web/` con CSP restrictiva; no se actualiza ni se descarga en tiempo de ejecución.
-- Añadir un lenguaje o una función implica código en `vsdroid-core`/Kotlin/TS y una build nueva.
-- No hay superficie de ataque de extensiones maliciosas ni actualizaciones silenciosas de plugins.
-- Los archivos de configuración de VS Code orientados a extensiones no se interpretan.
-
-## Qué se eliminó de la base VS Code
-
-- `extensions/` — extensiones integradas (97 MB en el clon original).
-- `src/vs/workbench/api/` — implementación del extension host y API de extensiones.
-- `src/vs/workbench/services/extensions/` — servicio de gestión de extensiones en el workbench.
-- `src/vs/workbench/contrib/extensions/` — UI del marketplace y gestor de extensiones.
-- `src/vs/platform/extensionManagement/`, `extensions/`, `extensionRecommendations/`, `extensionResourceLoader/`, `customizationMarketplace/`, `agentPlugins/` — plataforma de instalación, carga y recomendación.
-- `src/vs/platform/languagePacks/` — packs de idioma descargables (modelo de complemento).
-- `product.json` conserva `builtInExtensions` como referencia histórica, pero nada en vsdroid lo consume.
-
-Lista completa de poda: `upstream/vscode/REMOVED.md`.
+- Sin resaltado semántico ni autocompletado de servidores de lenguaje: el editor usa el tokenizador TextMate y las gramáticas integradas.
+- Las vistas que dependen de extensiones con código (chat, Copilot, git, terminal, depuración, notebooks) no funcionan; los comandos que intenten cargarlas fallarán o quedarán vacíos.
+- Cualquier cambio futuro para habilitar extensiones con código exige empaquetar el extension host web (`extensionHostWorkerMain` ya se genera en el bundle), servir módulos de extensión y decidir una fuente de instalación; hoy está fuera de alcance.

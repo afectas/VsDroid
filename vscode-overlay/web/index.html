@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no" />
+	<meta name="mobile-web-app-capable" content="yes" />
+	<meta name="apple-mobile-web-app-capable" content="yes" />
+	<meta name="apple-mobile-web-app-title" content="vsdroid" />
+	<title>vsdroid</title>
+	<link rel="stylesheet" href="./out/vs/workbench/workbench.web.main.internal.css" />
+	<style>
+		html, body {
+			width: 100%;
+			height: 100%;
+			margin: 0;
+			padding: 0;
+			overflow: hidden;
+			background-color: #1f1f1f;
+			color: #cccccc;
+		}
+
+		#vsdroid-boot-status {
+			position: fixed;
+			inset: 0;
+			z-index: 2147483647;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			padding: 24px;
+			box-sizing: border-box;
+			background-color: #1f1f1f;
+			color: #cccccc;
+			font-family: system-ui, sans-serif;
+			font-size: 13px;
+			line-height: 1.5;
+			text-align: center;
+			white-space: pre-wrap;
+			word-break: break-word;
+		}
+
+		#vsdroid-boot-status.error {
+			color: #f48771;
+			text-align: left;
+		}
+	</style>
+</head>
+<body>
+	<div id="vsdroid-boot-status">Cargando vsdroid…</div>
+
+	<script>
+		performance.mark('code/didStartRenderer');
+
+		globalThis._VSCODE_FILE_ROOT = new URL('./out/', document.baseURI).toString();
+
+		(function () {
+			function showFailure(label, detail) {
+				var status = document.getElementById('vsdroid-boot-status');
+				if (status) {
+					status.classList.add('error');
+					status.textContent = label + ': ' + detail;
+				}
+				console.error('[vsdroid] ' + label + ': ' + detail);
+			}
+
+			window.addEventListener('error', function (event) {
+				var detail = event.message || String(event.error || 'error desconocido');
+				if (event.filename) {
+					detail += ' @ ' + event.filename + ':' + event.lineno + ':' + event.colno;
+				}
+				showFailure('Error', detail);
+			});
+
+			window.addEventListener('unhandledrejection', function (event) {
+				var reason = event.reason;
+				var detail = reason && (reason.stack || reason.message) || String(reason);
+				showFailure('Rejection', detail);
+			});
+		})();
+	</script>
+
+	<script type="module" src="./out/nls.messages.js"></script>
+	<script type="module" src="./shell.js"></script>
+</body>
+</html>

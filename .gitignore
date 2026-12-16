@@ -24,9 +24,8 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Frontend TypeScript
-frontend/node_modules/
-frontend/dist/
+# Build staging (CI)
+.build/
 
-# Frontend empaquetado dentro de la APK (lo general el build)
-android/app/src/main/assets/web/
+# VS Code web workbench empaquetado dentro de la APK (lo genera el CI)
+android/app/src/main/assets/vscode/

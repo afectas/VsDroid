@@ -11,6 +11,10 @@ concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # microsoft/vscode v1.152.0 — pinned commit used for the web workbench bundle.
+  VSCODE_COMMIT: fd0fb9bd7bdfd69b087eeff6555ab739d558b7d5
+
 jobs:
   rust-core:
     name: Rust core tests
@@ -26,38 +30,48 @@ jobs:
       - name: Check JNI crate
         run: cargo check --manifest-path rust/Cargo.toml -p vsdroid-jni
 
-  frontend:
-    name: Frontend TypeScript (typecheck, tests, bundle)
+  vscode-web:
+    name: VS Code web workbench bundle
     runs-on: ubuntu-latest
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Install dependencies
-        working-directory: frontend
-        run: npm ci
-      - name: Typecheck
-        working-directory: frontend
-        run: npm run typecheck
-      - name: Tests
-        working-directory: frontend
-        run: npm test
-      - name: Bundle
-        working-directory: frontend
-        run: npm run build
+          node-version: '24'
+
+      - name: Install pnpm
+        run: npm install -g pnpm@12.26.0
+
+      - name: Download VS Code source
+        run: |
+          mkdir -p .build/vscode
+          curl -fsSL "https://codeload.github.com/microsoft/vscode/tar.gz/${VSCODE_COMMIT}" -o .build/vscode.tar.gz
+          tar -xzf .build/vscode.tar.gz -C .build/vscode --strip-components=1
+          echo "VSCODE_SRC=$PWD/.build/vscode" >> "$GITHUB_ENV"
+
+      - name: Install VS Code build dependencies
+        run: |
+          cd "$VSCODE_SRC"
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm --dir build install --frozen-lockfile --ignore-scripts
+
+      - name: Build and assemble workbench assets
+        run: bash scripts/build-vscode-web.sh "$VSCODE_SRC" .build/vscode-web
+
       - uses: actions/upload-artifact@v4
         with:
-          name: vsdroid-web
-          path: frontend/dist
+          name: vsdroid-vscode-web
+          path: .build/vscode-web
           if-no-files-found: error
 
   apk:
     name: Android APK (debug)
     runs-on: ubuntu-latest
-    needs: [rust-core, frontend]
+    needs: [rust-core, vscode-web]
     steps:
       - uses: actions/checkout@v4
 
@@ -98,8 +112,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: vsdroid-web
-          path: android/app/src/main/assets/web
+          name: vsdroid-vscode-web
+          path: android/app/src/main/assets/vscode
 
       - uses: gradle/actions/setup-gradle@v4
 

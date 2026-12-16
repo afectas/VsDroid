@@ -25,11 +25,11 @@ object Workspace {
     private val WELCOME = """
         # vsdroid
 
-        Editor Android con frontend TypeScript y núcleo Rust. Sin extensiones.
+        Workbench de VS Code portado a Android (Kotlin + WebView + Rust).
 
-        - **Files**: explora y abre archivos del workspace.
-        - **Search**: búsqueda literal o regex; toca un resultado para saltar a la línea.
-        - **Guardar**: escribe de forma atómica a través del núcleo Rust.
+        - **Explorer**: explora y gestiona archivos del workspace.
+        - **Editor**: sintaxis, pestañas y guardado sobre el puente Android.
+        - **Paleta de comandos**: Ctrl+Shift+P (o F1).
 
         Este workspace vive en el almacenamiento privado de la app.
     """.trimIndent() + "\n"

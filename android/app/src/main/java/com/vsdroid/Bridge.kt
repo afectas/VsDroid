@@ -22,6 +22,7 @@ class Bridge(
     private val defaultWorkspacePath: String,
 ) {
     private val prefs = context.applicationContext.getSharedPreferences("vsdroid", Context.MODE_PRIVATE)
+    private val workspaceFs = WorkspaceFs(defaultWorkspacePath)
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val nextId = AtomicLong(1)
@@ -30,7 +31,11 @@ class Bridge(
     fun invoke(op: String, argsJson: String): String {
         val id = nextId.getAndIncrement()
         executor.execute {
-            val payload = CoreBridge.dispatch(op, argsJson)
+            val payload = if (op.startsWith("fs")) {
+                workspaceFs.dispatch(op, argsJson)
+            } else {
+                CoreBridge.dispatch(op, argsJson)
+            }
             mainHandler.post {
                 val script =
                     "window.__vsdroidResolve && window.__vsdroidResolve($id, ${JSONObject.quote(payload)})"

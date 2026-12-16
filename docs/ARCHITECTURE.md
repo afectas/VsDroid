@@ -3,79 +3,100 @@
 ## Capas
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│ WebView — frontend TypeScript/Preact (bundle propio, local)  │
-│  app.tsx · FilesPane · EditorPane · SearchPane · Modal       │
-│  api.ts → native.ts (AndroidBridge o mock de navegador)      │
-├──────────────────────────────────────────────────────────────┤
-│ Host Android (Kotlin)                                        │
-│  MainActivity (WebView + CSP + assets/web)                   │
-│  Bridge (@JavascriptInterface, hilo dedicado)                │
-│  CoreBridge (despacho op → NativeCore)                       │
-├──────────────────────────────────────────────────────────────┤
-│ NativeCore (JNI) — com.vsdroid.core.NativeCore               │
-│  todos los métodos devuelven {"ok":bool,"data"|"error"}      │
-├──────────────────────────────────────────────────────────────┤
-│ vsdroid-core (Rust)                                          │
-│  buffer · fsio · workspace · search · language               │
-└──────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────┐
+│ WebView (origen https://appassets.androidplatform.net)               │
+│  assets/vscode/index.html + shell.js                                 │
+│  └─ workbench web de VS Code (build oficial target web, minify+nls)  │
+│      └─ VsdroidFileSystemProvider (scheme `file`)                     │
+│          window.vsdroidNative.call(op, args) → JSON envelope          │
+├──────────────────────────────────────────────────────────────────────┤
+│ Host Android (Kotlin)                                                │
+│  MainActivity — WebView + WebViewAssetLoader + WebViewClient          │
+│  Bridge — @JavascriptInterface invoke(op,argsJson) → resolve(id,json) │
+│  WorkspaceFs — fs* confinado al workspace                             │
+│  CoreBridge — ops del núcleo Rust                                     │
+├──────────────────────────────────────────────────────────────────────┤
+│ NativeCore (JNI) — com.vsdroid.core.NativeCore                       │
+├──────────────────────────────────────────────────────────────────────┤
+│ vsdroid-core (Rust) — fsio, workspace, search, language               │
+└──────────────────────────────────────────────────────────────────────┘
 ```
 
-La UI TypeScript nunca toca el sistema de archivos: todo el acceso a archivos, búsqueda y detección de lenguaje pasa por `api.ts` → `AndroidBridge` → Kotlin → JNI → Rust. Kotlin solo usa `java.io.File` para crear/verificar la carpeta raíz del workspace.
+## Assets servidos (`assets/vscode/`)
 
-## Frontend TypeScript (`frontend/`)
+Generado por `scripts/assemble-vscode-web.py` en CI:
 
-- **Preact + esbuild** sin runtime pesado; el build produce `dist/index.html`, `dist/app.js` y `dist/app.css`, que se copian a `android/app/src/main/assets/web/` en el CI.
-- **`native.ts`**: contrato con `Bridge.kt`. `invoke(op, argsJson)` devuelve un id; Kotlin responde luego llamando a `window.__vsdroidResolve(id, payloadJson)`. Sin `AndroidBridge` (navegador) delega en `mock.ts`.
-- **`api.ts`**: API tipada sobre las operaciones `version`, `listTree`, `readFile`, `writeFile`, `search`, `language`. Desempaqueta el sobre JSON y lanza `CoreError`.
-- **`text.ts`**: utilidades puras (basename, ruta relativa, conversión línea/columna ↔ offset UTF-16 con code points, dirty check), cubiertas por Vitest.
-- **`mock.ts`**: backend en memoria con el mismo contrato JSON que Rust para desarrollar la UI con `npm run dev`.
-- **`app.tsx`**: estado de la app (workspace, árbol, documentos, pestañas, búsqueda, jumps, modal de descarte) y callback `window.vsdroidBack` para el botón atrás de Android.
-- **`style.css`**: tema oscuro, layout de una columna con topbar/pane/statusbar, safe areas.
-- **CSP** en `index.html`: `default-src 'none'`, scripts/estilos solo locales (`'self' file:`), `connect-src` local; sin cargas remotas.
-- En `EditorPane.tsx`, el editor es un `<textarea>` monocromo con tabs, Tab→2 espacios, Ctrl/Cmd+S, sincronización Ln/Col y salto a línea desde búsqueda.
+```
+index.html                 Shell propio (meta viewport, CSS del workbench, NLS, shell.js)
+shell.js                   Define window.vsdroidNative y llama a create()
+out/                       Bundle esbuild: workbench.web.main.internal.js/.css,
+                           workers, webview/iframe pre scripts, NLS, media/, recursos
+extensions/                Extensiones declarativas integradas (temas, gramáticas, snippets)
+node_modules/              Paquetes runtime cargados vía importAMDNodeModule()/resolveAmdNodeModulePath()
+  vscode-oniguruma/        release/main.js + release/onig.wasm
+  vscode-textmate/         release/main.js + release/wasm/*
+  @vscode/diff/            dist/index.js + wasm
+  @vscode/vscode-languagedetection/  dist/lib/index.js + model/
+  @vscode/iconv-lite-umd/  lib/iconv-lite-umd.js
+  jschardet/               dist/jschardet.min.js
+  katex/                   dist/katex.min.js + css/fuentes
+  tas-client/              dist/tas-client.min.js
+  @microsoft/1ds-core-js/  bundle/ms.core.min.js
+  @microsoft/1ds-post-js/  bundle/ms.post.min.js
+```
 
-## Núcleo Rust (`rust/crates/vsdroid-core`)
+`_VSCODE_FILE_ROOT` se define como `new URL('./out/', document.baseURI)`. VS Code resuelve `node_modulesPath = 'vs/../../node_modules'` contra esa raíz → `assets/vscode/node_modules/`.
 
-| Módulo | Responsabilidad |
-|---|---|
-| `buffer` | `GapBuffer` (índices por carácter, Unicode) + `TextBuffer` con operaciones de línea/columna + `EditorBuffer` con undo/redo por edición. |
-| `fsio` | Lectura de texto UTF-8 con rechazo de binarios y límite de tamaño; escritura atómica (temporal en el mismo directorio + `rename`, preserva permisos). |
-| `workspace` | Árbol de directorios ordenado (dirs primero), ignorados por defecto, sin seguir symlinks, límite de entradas por carpeta. |
-| `search` | Búsqueda recursiva literal o regex, con case folding Unicode, skip de binarios/ignorados/archivos grandes, previews recortadas y límite de resultados. |
-| `language` | Detección de lenguaje por nombre/extension para el modo del editor. |
+## Puente JS ↔ Kotlin
 
-Sin dependencias de Android: se testea y compila en Linux con `cargo test`.
+Interfaz `AndroidBridge` expuesta por `Bridge.kt`:
 
-## Puente JNI (`rust/crates/vsdroid-jni`)
+- `invoke(op: String, argsJson: String): String` — encola la operación en un executor de un solo hilo y devuelve un id de petición. Al terminar, publica el resultado en el hilo principal con `window.__vsdroidResolve(id, payloadJson)`.
+- `defaultWorkspace(): String` — ruta absoluta del workspace.
+- `getPref(key) / setPref(key, value)` — preferencias simples.
 
-- cdylib llamada `libvsdroid_core.so` (nombre de lib forzado a `vsdroid_core`).
-- Métodos de instancia en el objeto Kotlin `com.vsdroid.core.NativeCore`: `nativeVersion`, `nativeListTree`, `nativeReadFile`, `nativeWriteFile`, `nativeSearch`, `nativeLanguage`.
-- Cada llamada se envuelve en `catch_unwind`; un pánico se convierte en `{"ok":false,"error":"..."}` en vez de cruzar la frontera FFI.
-- Los strings cruzan como JSON UTF-8; `NativeCore.kt` los envuelve en try/catch y devuelve un sobre de error si la `.so` no carga.
+`window.vsdroidNative.call(op, args)` en `shell.js` envuelve `invoke` en una `Promise< string >` y resuelve por id.
 
-## App Android (`android/`)
+### Operaciones `fs*` (`WorkspaceFs.kt`)
 
-- `minSdk 26`, `targetSdk 34`, Kotlin 2.0.21, AGP 8.5.2, Gradle 8.9, JDK 17. Sin dependencias de Compose.
-- `MainActivity`: WebView con `javaScriptEnabled=true`, `allowFileAccess=false`, `allowContentAccess=false`, `LOAD_NO_CACHE`; bloquea navegaciones fuera de `file:///android_asset/`; botón atrás delega en la UI y cierra si la UI no consume el evento.
-- `Bridge.kt`: expone `invoke`, `defaultWorkspace`, `getPref`, `setPref` vía `@JavascriptInterface`; ejecuta el despacho en un `ExecutorService` de un hilo y publica la respuesta al hilo principal con `Handler(Looper.getMainLooper())`.
-- `CoreBridge.kt`: allowlist de operaciones y traducción JSON → llamadas a `NativeCore`.
-- `Workspace.kt`: crea `getExternalFilesDir(null)/workspace` y siembra `welcome.md` y `src/main.rs` solo si está vacío.
-- Las `.so` se generan con `scripts/build-rust-android.sh` (cargo-ndk) y se colocan en `android/app/src/main/jniLibs/<abi>/`; esa carpeta está en `.gitignore`.
-- ABI compiladas: `arm64-v8a` (principal), `armeabi-v7a`, `x86_64` (emulador).
-- `frontend/dist/` se empaqueta en `android/app/src/main/assets/web/` (ignorado en git; lo produce el CI o el build local).
+Todas reciben `path` absoluto, lo canonicalizan con `File.canonicalFile` y rechazan cualquier ruta fuera de la raíz del workspace (`NoPermissions`).
 
-## CI
+| op | args | value |
+|---|---|---|
+| `fsStat` | `path` | `{kind: "file"|"directory", mtime, ctime, size}` |
+| `fsReaddir` | `path` | `[{name, kind}]` ordenado por nombre |
+| `fsMkdir` | `path` | — |
+| `fsDelete` | `path`, `recursive` | — |
+| `fsRename` | `path`, `target`, `overwrite` | — |
+| `fsCopy` | `path`, `target`, `overwrite` | — |
+| `fsReadFile` | `path` | base64 (`NO_WRAP`), límite 64 MiB → `EntryTooLarge` |
+| `fsWriteFile` | `path`, `data` (base64), `create`, `overwrite` | — |
+
+Sobre de respuesta: `{"ok":true,"value":…}` o `{"ok":false,"code":"<FileSystemProviderErrorCode>","message":"…"}`. Códigos usados: `EntryNotFound`, `EntryExists`, `EntryNotADirectory`, `EntryIsADirectory`, `EntryTooLarge`, `EntryExceedsStorageQuota`, `NoPermissions`, `Unavailable`, `Unknown`.
+
+Detalles de implementación:
+
+- `writeFile` escribe en un temporal en el mismo directorio, hace `fsync` y renombra (atómico con fallback).
+- `delete`/`rename`/`copy` recursivos usan `Files.walkFileTree`; `rename` intenta `ATOMIC_MOVE`, luego `Files.move` y por último copy+delete (FUSE de Android puede rechazar `rename`).
+- `useTrash` no está soportado por el provider (`Unavailable`), coherente con la ausencia de la capability `Trash`.
+- El provider no declara `PathCaseSensitive` (el almacenamiento Android varía entre dispositivos).
+
+### Operaciones del núcleo Rust (`CoreBridge.kt`)
+
+`version`, `listTree`, `readFile`, `writeFile`, `search`, `language` (envelope legado `{ok, data|error}`). Se mantienen compiladas en la APK; el workbench de la Fase 1 usa el puente `fs*`.
+
+## Host Android
+
+- **MainActivity**: `WebViewAssetLoader` con `AssetsPathHandler` en `/assets/`; `shouldInterceptRequest` solo sirve `https://appassets.androidplatform.net/assets/vscode/…` y responde 403 al resto de HTTP(S) (los esquemas `blob:`, `data:`, `about:` los resuelve la WebView). `shouldOverrideUrlLoading` bloquea navegaciones fuera del origen local. Consola JS a logcat con tag `vsdroid-web`. `setWebContentsDebuggingEnabled(true)` en builds debug. Botón atrás: si `window.vsdroidBack()` devuelve `true` se consume; si no, sale de la actividad.
+- **Manifest**: permiso `INTERNET` (necesario para el origen HTTPS interceptado), `usesCleartextTraffic="false"`, `minSdk 26`, `targetSdk 34`.
+- **Workspace**: `getExternalFilesDir(null)/workspace`, con `welcome.md` y `src/main.rs` de ejemplo en el primer arranque.
+
+## Build (CI)
 
 `.github/workflows/android.yml`:
 
-1. `rust-core`: `cargo test -p vsdroid-core` + `cargo check -p vsdroid-jni`.
-2. `frontend`: `npm ci`, `npm run typecheck`, `npm test`, `npm run build`; publica artefacto `vsdroid-web` con `frontend/dist`.
-3. `apk` (needs ambos): instala JDK 17, SDK Android (platform 34, build-tools 34.0.0, NDK 27.0.12077973), targets Rust y `cargo-ndk`; compila `.so`; descarga `vsdroid-web` en `android/app/src/main/assets/web`; `./gradlew --no-daemon assembleDebug`; publica `vsdroid-debug-apk`.
+1. `rust-core`: tests de `vsdroid-core` y check de `vsdroid-jni`.
+2. `vscode-web`: Node 24, pnpm 12.26.0, tarball de VS Code en commit fijado, `pnpm install --frozen-lockfile --ignore-scripts` (raíz y `build/`), `scripts/build-vscode-web.sh` y subida del artefacto `vsdroid-vscode-web`.
+3. `apk`: Rust Android (`cargo ndk`), descarga del artefacto a `android/app/src/main/assets/vscode/`, `./gradlew assembleDebug`, subida de `vsdroid-debug-apk`.
 
-## Decisiones
-
-- **Sin extensiones**: no hay cargador dinámico de extensiones, ni host de extensiones, ni marketplace. La UI TypeScript se empaqueta en la APK en tiempo de build (assets estáticos propios) y no carga código remoto ni de terceros.
-- **WebView como capa de UI, no como mecanismo de plugins**: el WebView solo ejecuta el bundle propio con CSP restrictiva y sin permiso de INTERNET.
-- **Base VS Code como referencia**: `upstream/vscode/` conserva las piezas de diseño/implementación útiles del editor y la plataforma, podadas. No se compila ni se distribuye en la APK.
-- **Un solo proceso nativo**: la app no incrusta Node ni Electron.
+La UI Preact propia de la etapa 0 (`frontend/`) y el árbol de referencia `upstream/vscode/` fueron retirados.
