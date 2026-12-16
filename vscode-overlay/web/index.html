@@ -63,12 +63,18 @@
 			}
 
 			window.addEventListener('error', function (event) {
+				if (event.target && event.target !== window) {
+					var target = event.target;
+					var resource = target.src || target.href || target.tagName || 'recurso';
+					showFailure('No se pudo cargar', resource);
+					return;
+				}
 				var detail = event.message || String(event.error || 'error desconocido');
 				if (event.filename) {
 					detail += ' @ ' + event.filename + ':' + event.lineno + ':' + event.colno;
 				}
 				showFailure('Error', detail);
-			});
+			}, true);
 
 			window.addEventListener('unhandledrejection', function (event) {
 				var reason = event.reason;

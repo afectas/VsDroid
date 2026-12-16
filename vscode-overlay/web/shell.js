@@ -56,18 +56,19 @@ create(document.body, {
 	}
 });
 
-// Remove the boot overlay once the workbench has mounted its root class on <body>.
+// The workbench mounts into its own `.monaco-workbench` container appended to <body>.
+const workbenchMounted = () => document.querySelector('.monaco-workbench') !== null;
 const bootStatus = document.getElementById('vsdroid-boot-status');
 if (bootStatus) {
-	if (document.body.classList.contains('monaco-workbench')) {
+	if (workbenchMounted()) {
 		bootStatus.remove();
 	} else {
 		const observer = new MutationObserver(() => {
-			if (document.body.classList.contains('monaco-workbench')) {
+			if (workbenchMounted()) {
 				bootStatus.remove();
 				observer.disconnect();
 			}
 		});
-		observer.observe(document.body, { attributes: true, attributeFilter: ['class'], childList: true });
+		observer.observe(document.body, { attributes: true, attributeFilter: ['class'], childList: true, subtree: true });
 	}
 }
