@@ -27,11 +27,14 @@
 Generado por `scripts/assemble-vscode-web.py` en CI:
 
 ```
-index.html                 Shell propio (meta viewport, CSS del workbench, NLS, shell.js)
-shell.js                   Define window.vsdroidNative y llama a create()
+index.html                 Shell propio (meta viewport, barra superior móvil, CSS del
+                           workbench, quick input táctil, NLS, shell.js)
+shell.js                   Define window.vsdroidNative/window.vsdroidBack y llama a create()
+                           sobre #vsdroid-workbench con defaults móviles
 out/                       Bundle esbuild: workbench.web.main.internal.js/.css,
                            workers, webview/iframe pre scripts, NLS, media/, recursos
-extensions/                Extensiones declarativas integradas (temas, gramáticas, snippets)
+extensions/                Extensiones integradas: declarativas + las 9 compiladas
+                           (servicios de lenguaje, markdown, emmet; ver docs/EXTENSIONS_POLICY.md)
 node_modules/              Paquetes runtime cargados vía importAMDNodeModule()/resolveAmdNodeModulePath()
   vscode-oniguruma/        release/main.js + release/onig.wasm
   vscode-textmate/         release/main.js + release/wasm/*
@@ -65,12 +68,13 @@ Todas reciben `path` absoluto, lo canonicalizan con `File.canonicalFile` y recha
 |---|---|---|
 | `fsStat` | `path` | `{kind: "file"|"directory", mtime, ctime, size}` |
 | `fsReaddir` | `path` | `[{name, kind}]` ordenado por nombre |
+| `fsSnapshot` | `path`, `maxEntries` | snapshot recursivo `{entries: [{path, kind, mtime, size}]}` para el watcher |
 | `fsMkdir` | `path` | — |
 | `fsDelete` | `path`, `recursive` | — |
 | `fsRename` | `path`, `target`, `overwrite` | — |
 | `fsCopy` | `path`, `target`, `overwrite` | — |
 | `fsReadFile` | `path` | base64 (`NO_WRAP`), límite 64 MiB → `EntryTooLarge` |
-| `fsWriteFile` | `path`, `data` (base64), `create`, `overwrite` | — |
+| `fsWriteFile` | `path`, `data` (base64), `create`, `overwrite` | `{created}` |
 
 Sobre de respuesta: `{"ok":true,"value":…}` o `{"ok":false,"code":"<FileSystemProviderErrorCode>","message":"…"}`. Códigos usados: `EntryNotFound`, `EntryExists`, `EntryNotADirectory`, `EntryIsADirectory`, `EntryTooLarge`, `EntryExceedsStorageQuota`, `NoPermissions`, `Unavailable`, `Unknown`.
 
@@ -87,7 +91,7 @@ Detalles de implementación:
 
 ## Host Android
 
-- **MainActivity**: `WebViewAssetLoader` con `AssetsPathHandler` en `/assets/`; `shouldInterceptRequest` solo sirve `https://appassets.androidplatform.net/assets/vscode/…` y responde 403 al resto de HTTP(S) (los esquemas `blob:`, `data:`, `about:` los resuelve la WebView). `shouldOverrideUrlLoading` bloquea navegaciones fuera del origen local. Consola JS a logcat con tag `vsdroid-web`. `setWebContentsDebuggingEnabled(true)` en builds debug. Botón atrás: si `window.vsdroidBack()` devuelve `true` se consume; si no, sale de la actividad.
+- **MainActivity**: `WebViewAssetLoader` con `AssetsPathHandler` en `/assets/`; `shouldInterceptRequest` solo sirve `https://appassets.androidplatform.net/assets/vscode/…` y responde 403 al resto de HTTP(S) (los esquemas `blob:`, `data:`, `about:` los resuelve la WebView). Toda respuesta del origen local lleva **COOP `same-origin`, COEP `require-corp` y CORP `same-origin`**: sin ese aislamiento el worker de `tsserver.web.js` no puede usar `SharedArrayBuffer` (`@vscode/sync-api-service`). `shouldOverrideUrlLoading` bloquea navegaciones fuera del origen local. Consola JS a logcat con tag `vsdroid-web`. `setWebContentsDebuggingEnabled(true)` en builds debug. Botón atrás: si `window.vsdroidBack()` devuelve `true` se consume; si no, sale de la actividad.
 - **Manifest**: permiso `INTERNET` (necesario para el origen HTTPS interceptado), `usesCleartextTraffic="false"`, `minSdk 26`, `targetSdk 34`.
 - **Workspace**: `getExternalFilesDir(null)/workspace`, con `welcome.md` y `src/main.rs` de ejemplo en el primer arranque.
 
@@ -96,7 +100,7 @@ Detalles de implementación:
 `.github/workflows/android.yml`:
 
 1. `rust-core`: tests de `vsdroid-core` y check de `vsdroid-jni`.
-2. `vscode-web`: Node 24, pnpm 12.26.0, tarball de VS Code en commit fijado, `pnpm install --frozen-lockfile --ignore-scripts` (raíz y `build/`), `scripts/build-vscode-web.sh` y subida del artefacto `vsdroid-vscode-web`.
+2. `vscode-web`: Node 24, pnpm 12.26.0, tarball de VS Code en commit fijado, `pnpm install --frozen-lockfile --ignore-scripts` (raíz y `build/`; el workspace pnpm raíz ya cubre `extensions/`), `scripts/build-vscode-web.sh` — que compila primero las 9 extensiones web (`scripts/build-vscode-extensions.py`), aplica el overlay y ensambla — y subida del artefacto `vsdroid-vscode-web`.
 3. `apk`: Rust Android (`cargo ndk`), descarga del artefacto a `android/app/src/main/assets/vscode/`, `./gradlew assembleDebug`, subida de `vsdroid-debug-apk`.
 
 La UI Preact propia de la etapa 0 (`frontend/`) y el árbol de referencia `upstream/vscode/` fueron retirados.

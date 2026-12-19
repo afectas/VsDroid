@@ -22,6 +22,9 @@ if [ ! -f "$VSCODE_SRC/package.json" ] || [ ! -d "$VSCODE_SRC/src/vs" ]; then
     exit 1
 fi
 
+echo "==> Building built-in web extensions (language services, markdown, emmet)"
+python3 "$ROOT/scripts/build-vscode-extensions.py" --vscode "$VSCODE_SRC"
+
 echo "==> Applying vsdroid overlay"
 python3 "$ROOT/scripts/apply-vscode-overlay.py" --vscode "$VSCODE_SRC"
 

@@ -5,7 +5,8 @@ Expected layout of the output directory (served by Android WebViewAssetLoader):
   index.html
   shell.js
   out/            bundled workbench (JS, CSS, workers, resources)
-  extensions/     built-in declarative extensions scanned by the workbench
+  extensions/     built-in extensions scanned by the workbench (declarative
+                  plus the 9 compiled by build-vscode-extensions.py)
   node_modules/   runtime AMD modules loaded via importAMDNodeModule()
 """
 
@@ -20,6 +21,13 @@ import sys
 import tarfile
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from vscode_web_targets import (
+    WEB_EXTENSION_REQUIRED_FILES,
+    WEB_EXTENSION_REQUIRED_GLOBS,
+    WEB_EXTENSION_SCRIPTS,
+)
 
 RUNTIME_PACKAGES = [
     ("vscode-oniguruma", "1.7.0"),
@@ -40,6 +48,7 @@ REQUIRED_FILES = [
     "out/vs/workbench/workbench.web.main.internal.js",
     "out/vs/workbench/workbench.web.main.internal.css",
     "out/nls.messages.js",
+    "out/media/codicon.ttf",
     "out/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html",
     "extensions/theme-defaults/package.json",
     "extensions/theme-defaults/themes/2026-dark.json",
@@ -55,6 +64,20 @@ REQUIRED_FILES = [
     "node_modules/@vscode/vscode-languagedetection/model/model.json",
     "node_modules/@vscode/iconv-lite-umd/lib/iconv-lite-umd.js",
     "node_modules/jschardet/dist/jschardet.min.js",
+]
+
+# Exact outputs of the compiled web extensions (see vscode_web_targets.py).
+REQUIRED_FILES.extend(
+    f"extensions/{name}/{rel}"
+    for name in sorted(WEB_EXTENSION_SCRIPTS)
+    for rel in WEB_EXTENSION_REQUIRED_FILES.get(name, ())
+)
+
+# Glob patterns validated against the final tree (at least one match each).
+REQUIRED_GLOBS = [
+    f"extensions/{name}/{pattern}"
+    for name in sorted(WEB_EXTENSION_SCRIPTS)
+    for pattern in WEB_EXTENSION_REQUIRED_GLOBS.get(name, ())
 ]
 
 # Static bare imports would fail in the browser (esbuild runs with packages: 'external').
@@ -92,10 +115,14 @@ def copy_shell(overlay_web: Path, target: Path) -> None:
         shutil.copy2(source, target / name)
 
 
-def is_declarative_extension_folder(folder: Path) -> bool:
+def is_staged_extension_folder(folder: Path) -> bool:
+    """True for the extensions vsdroid ships: the 9 with compiled code (staged
+    by apply-vscode-overlay.py) plus every declarative-only extension."""
     package_json = folder / "package.json"
     if not package_json.is_file():
         return False
+    if folder.name in WEB_EXTENSION_SCRIPTS:
+        return True
     try:
         manifest = json.loads(package_json.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
@@ -113,7 +140,7 @@ def copy_extensions(vscode_root: Path, target: Path) -> int:
     count = 0
     target.mkdir(parents=True, exist_ok=True)
     for folder in sorted(source_root.iterdir()):
-        if folder.is_dir() and is_declarative_extension_folder(folder):
+        if folder.is_dir() and is_staged_extension_folder(folder):
             shutil.copytree(folder, target / folder.name)
             count += 1
     return count
@@ -200,7 +227,7 @@ def main() -> None:
     print(f"[assemble] copied {out_files} bundled file(s) into {out_root / 'out'}")
 
     extension_count = copy_extensions(vscode_root, out_root / "extensions")
-    print(f"[assemble] copied {extension_count} declarative extension(s)")
+    print(f"[assemble] copied {extension_count} built-in extension(s)")
 
     copy_shell(overlay_web, out_root)
     print(f"[assemble] copied shell (index.html, shell.js)")
@@ -211,6 +238,12 @@ def main() -> None:
     missing = [rel for rel in REQUIRED_FILES if not (out_root / rel).is_file()]
     if missing:
         fail("missing required files:\n  " + "\n  ".join(missing))
+
+    missing_globs = [
+        pattern for pattern in REQUIRED_GLOBS if not any(out_root.glob(pattern))
+    ]
+    if missing_globs:
+        fail("missing required glob(s):\n  " + "\n  ".join(missing_globs))
 
     main_bundle = out_root / "out/vs/workbench/workbench.web.main.internal.js"
     bare = sorted(set(find_bare_imports(main_bundle)))

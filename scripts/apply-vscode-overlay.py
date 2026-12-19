@@ -4,9 +4,11 @@
 The overlay is intentionally small:
   1. Copies vscode-overlay/src/** into <vscode>/src/**.
   2. Patches the web main entry to register VsdroidFileSystemProvider for `file`.
-  3. Patches product.json branding and disables the extension marketplace.
-  4. Stages declarative built-in extensions (themes, grammars, languages, snippets)
-     into <vscode>/.build/web/extensions so the web bundle embeds them.
+  3. Patches product.json branding, disables the extension marketplace and
+     strips the built-in AI agent keys (archived in archive/ai-agent/).
+  4. Stages built-in extensions into <vscode>/.build/web/extensions so the web
+     bundle embeds them: the 9 extensions with compiled JS (built beforehand by
+     build-vscode-extensions.py) plus every declarative-only extension.
 """
 
 from __future__ import annotations
@@ -16,6 +18,27 @@ import json
 import shutil
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from vscode_web_targets import (
+    WEB_EXTENSION_COPY_IGNORE,
+    WEB_EXTENSION_REQUIRED_FILES,
+    WEB_EXTENSION_REQUIRED_GLOBS,
+    WEB_EXTENSION_RUNTIME_DIRS,
+    WEB_EXTENSION_RUNTIME_FILES,
+    WEB_EXTENSION_SCRIPTS,
+)
+
+# product.json keys of the built-in AI agent (Copilot/Chat machinery). Removed
+# for the Phase 1 offline build; consumers guard with ternaries on
+# product.defaultChatAgent, so an absent key degrades to an empty set. See
+# archive/ai-agent/README.md for how to bring them back.
+AI_AGENT_PRODUCT_KEYS = (
+    "defaultChatAgent",
+    "agentsTelemetryAppName",
+    "voiceWsUrl",
+    "sessionsWindowAllowedExtensions",
+)
 
 BRANDING = {
     "nameShort": "vsdroid",
@@ -75,8 +98,10 @@ def patch_product_json(vscode_root: Path) -> None:
     product_path = vscode_root / "product.json"
     product = json.loads(product_path.read_text(encoding="utf-8"))
     product.update(BRANDING)
-    # Offline build: no marketplace and no telemetry.
+    # Offline build: no marketplace, no telemetry, no built-in AI agent.
     product.pop("extensionsGallery", None)
+    for key in AI_AGENT_PRODUCT_KEYS:
+        product.pop(key, None)
     product["enableTelemetry"] = False
     product_path.write_text(json.dumps(product, indent="\t", ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -90,6 +115,51 @@ def is_declarative_web_extension(manifest: dict) -> bool:
         if blocked in contributes:
             return False
     return True
+
+
+def stage_web_extension(source: Path, target: Path) -> None:
+    """Stage one of the WEB_EXTENSION_SCRIPTS extensions (compiled JS shipped).
+
+    Validates the build outputs, copies only the runtime files/dirs and
+    sanitizes package.json the same way upstream's fromLocal() does for
+    esbuild-bundled extensions.
+    """
+    name = source.name
+    missing: list[str] = []
+    for rel in WEB_EXTENSION_REQUIRED_FILES.get(name, ()):
+        if not (source / rel).is_file():
+            missing.append(rel)
+    for pattern in WEB_EXTENSION_REQUIRED_GLOBS.get(name, ()):
+        if not any(source.glob(pattern)):
+            missing.append(f"glob {pattern} (sin coincidencias)")
+    if missing:
+        sys.exit(
+            f"overlay: la extensión '{name}' no está compilada (faltan: {', '.join(missing)}).\n"
+            f"        Ejecuta scripts/build-vscode-extensions.py antes del overlay."
+        )
+
+    ignore = shutil.ignore_patterns(*WEB_EXTENSION_COPY_IGNORE)
+    target.mkdir(parents=True, exist_ok=True)
+    for rel in WEB_EXTENSION_RUNTIME_FILES:
+        if (source / rel).is_file():
+            shutil.copy2(source / rel, target / rel)
+    for rel in WEB_EXTENSION_RUNTIME_DIRS:
+        src_dir = source / rel
+        if not src_dir.is_dir():
+            continue
+        dst_dir = target / rel
+        dst_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src_dir, dst_dir, ignore=ignore, dirs_exist_ok=True)
+
+    manifest = json.loads((target / "package.json").read_text(encoding="utf-8"))
+    manifest.pop("scripts", None)
+    manifest.pop("dependencies", None)
+    manifest.pop("devDependencies", None)
+    if manifest.get("main"):
+        manifest["main"] = manifest["main"].replace("/out/", "/dist/")
+    (target / "package.json").write_text(
+        json.dumps(manifest, indent="\t", ensure_ascii=False) + "\n", encoding="utf-8"
+    )
 
 
 def prepare_extensions(vscode_root: Path) -> tuple[int, list[str]]:
@@ -110,13 +180,16 @@ def prepare_extensions(vscode_root: Path) -> tuple[int, list[str]]:
             manifest = json.loads(package_json.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             continue
-        if not is_declarative_web_extension(manifest):
+        if folder.name in WEB_EXTENSION_SCRIPTS:
+            stage_web_extension(folder, extensions_dst / folder.name)
+        elif is_declarative_web_extension(manifest):
+            shutil.copytree(
+                folder,
+                extensions_dst / folder.name,
+                ignore=shutil.ignore_patterns("node_modules", ".git", "out", "test", "tests"),
+            )
+        else:
             continue
-        shutil.copytree(
-            folder,
-            extensions_dst / folder.name,
-            ignore=shutil.ignore_patterns("node_modules", ".git", "out", "test", "tests"),
-        )
         names.append(folder.name)
     return len(names), names
 
@@ -144,7 +217,9 @@ def main() -> None:
     print(f"[overlay] patched product.json branding: {BRANDING}")
 
     count, names = prepare_extensions(vscode_root)
-    print(f"[overlay] staged {count} declarative built-in extension(s): {', '.join(names)}")
+    staged_code = [n for n in names if n in WEB_EXTENSION_SCRIPTS]
+    print(f"[overlay] staged {count} built-in extension(s) "
+          f"({len(staged_code)} con código: {', '.join(staged_code)})")
 
 
 if __name__ == "__main__":

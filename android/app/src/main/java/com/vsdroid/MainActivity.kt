@@ -61,7 +61,12 @@ class MainActivity : ComponentActivity() {
                         url.host == APP_HOST &&
                         url.path.orEmpty().startsWith(APP_PATH_PREFIX)
                     ) {
-                        return assetLoader.shouldInterceptRequest(url) ?: errorResponse(404, "Not Found")
+                        val response = assetLoader.shouldInterceptRequest(url)
+                            ?: return errorResponse(404, "Not Found")
+                        // Cross-origin isolation para SharedArrayBuffer en el
+                        // worker de tsserver.web.js (@vscode/sync-api-service).
+                        withCrossOriginIsolation(response)
+                        return response
                     }
                     // Let the WebView resolve its internal schemes (blob:, data:, about:).
                     val scheme = url.scheme.orEmpty()
@@ -109,6 +114,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
         })
+    }
+
+    private fun withCrossOriginIsolation(response: WebResourceResponse) {
+        val headers = HashMap(response.responseHeaders ?: emptyMap<String, String>())
+        headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        headers["Cross-Origin-Embedder-Policy"] = "require-corp"
+        headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        response.responseHeaders = headers
     }
 
     private fun errorResponse(status: Int, reason: String): WebResourceResponse =
