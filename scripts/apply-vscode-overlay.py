@@ -99,32 +99,52 @@ def patch_product_json(vscode_root: Path) -> None:
     product.update(BRANDING)
     # Offline build: no marketplace, no telemetry.
     product.pop("extensionsGallery", None)
-    # defaultChatAgent must be a valid object (not empty string) because
-    # onboardingVariationA.ts accesses: defaultChat.provider.default.name,
-    # defaultChat.termsStatementUrl, defaultChat.privacyStatementUrl,
-    # defaultChat.providerUriSetting, defaultChat.provider.enterprise.id/name,
-    # defaultChat.publicCodeMatchesUrl. Provide a minimal dummy object.
+    # defaultChatAgent must be a complete IDefaultChatAgent object because:
+    # - onboardingVariationA.ts:87 does assertDefined(product.defaultChatAgent)
+    # - onboardingVariationA.ts accesses: provider.default.name, termsStatementUrl,
+    #   privacyStatementUrl, providerUriSetting, provider.enterprise.id/name,
+    #   publicCodeMatchesUrl, provider.google/apple
+    # - many other files use optional chaining but we provide full object for safety
     product["defaultChatAgent"] = {
         "extensionId": "",
         "chatExtensionId": "",
         "chatExtensionOutputId": "",
         "chatExtensionOutputExtensionStateCommand": "",
         "documentationUrl": "",
-        "termsStatementUrl": "",
-        "privacyStatementUrl": "",
         "skusDocumentationUrl": "",
         "optimizeUsageDocumentationUrl": "",
         "publicCodeMatchesUrl": "",
         "managePlanUrl": "",
         "upgradePlanUrl": "",
         "signUpUrl": "",
+        "termsStatementUrl": "",
+        "privacyStatementUrl": "",
         "provider": {
             "default": {"id": "", "name": ""},
             "enterprise": {"id": "", "name": ""},
             "google": {"id": "", "name": ""},
             "apple": {"id": "", "name": ""},
+            "microsoft": {"id": "", "name": ""},
         },
+        "providerExtensionId": "",
         "providerUriSetting": "",
+        "providerScopes": [],
+        "entitlementUrl": "",
+        "entitlementSignupLimitedUrl": "",
+        "tokenEntitlementUrl": "",
+        "mcpRegistryDataUrl": "",
+        "mcpConnectorsUrl": "",
+        "managedSettingsUrl": "",
+        "chatQuotaExceededContext": "",
+        "completionsQuotaExceededContext": "",
+        "walkthroughCommand": "",
+        "completionsMenuCommand": "",
+        "chatRefreshTokenCommand": "",
+        "generateCommitMessageCommand": "",
+        "resolveMergeConflictsCommand": "",
+        "completionsAdvancedSetting": "",
+        "completionsEnablementSetting": "",
+        "nextEditSuggestionsSetting": "",
     }
     for key in AI_AGENT_PRODUCT_KEYS_REMOVE:
         product.pop(key, None)
