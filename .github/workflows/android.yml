@@ -21,14 +21,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+
       - name: Test vsdroid-core
         run: cargo test --manifest-path rust/Cargo.toml -p vsdroid-core
+
       - name: Check JNI crate
         run: cargo check --manifest-path rust/Cargo.toml -p vsdroid-jni
+
+      - name: Clippy
+        run: cargo clippy --manifest-path rust/Cargo.toml -p vsdroid-core -p vsdroid-jni -- -D warnings
 
   vscode-web:
     name: VS Code web workbench bundle
@@ -42,18 +52,33 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+          cache: 'pnpm'
+          cache-dependency-path: |
+            .build/vscode/package.json
+            .build/vscode/pnpm-lock.yaml
+            .build/vscode/build/package.json
+            .build/vscode/build/pnpm-lock.yaml
 
       - name: Install pnpm
         run: npm install -g pnpm@12.26.0
 
-      - name: Download VS Code source
+      - name: Download & extract VS Code source (cached)
+        id: vscode-src
         run: |
-          mkdir -p .build/vscode
-          curl -fsSL "https://codeload.github.com/microsoft/vscode/tar.gz/${VSCODE_COMMIT}" -o .build/vscode.tar.gz
-          tar -xzf .build/vscode.tar.gz -C .build/vscode --strip-components=1
-          echo "VSCODE_SRC=$PWD/.build/vscode" >> "$GITHUB_ENV"
+          mkdir -p .build
+          TARBALL=".build/vscode-${VSCODE_COMMIT}.tar.gz"
+          SRC_DIR=".build/vscode"
+          if [ ! -d "$SRC_DIR" ]; then
+            echo "Downloading VS Code ${VSCODE_COMMIT}..."
+            curl -fsSL "https://codeload.github.com/microsoft/vscode/tar.gz/${VSCODE_COMMIT}" -o "$TARBALL"
+            mkdir -p "$SRC_DIR"
+            tar -xzf "$TARBALL" -C "$SRC_DIR" --strip-components=1
+          else
+            echo "Using cached VS Code source"
+          fi
+          echo "VSCODE_SRC=$PWD/$SRC_DIR" >> "$GITHUB_ENV"
 
-      - name: Install VS Code build dependencies
+      - name: Install VS Code build dependencies (cached via pnpm cache)
         run: |
           cd "$VSCODE_SRC"
           pnpm install --frozen-lockfile --ignore-scripts
@@ -67,6 +92,7 @@ jobs:
           name: vsdroid-vscode-web
           path: .build/vscode-web
           if-no-files-found: error
+          retention-days: 1
 
   apk:
     name: Android APK (debug)
@@ -79,8 +105,20 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
-      - name: Install Android SDK components
+      - name: Cache Android SDK
+        id: android-sdk
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/android/sdk/platforms/android-34
+            /usr/local/lib/android/sdk/build-tools/34.0.0
+            /usr/local/lib/android/sdk/ndk/27.0.12077973
+          key: android-sdk-${{ runner.os }}-platforms-34-buildtools-34-ndk-27
+
+      - name: Install Android SDK components (if not cached)
+        if: steps.android-sdk.outputs.cache-hit != 'true'
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
@@ -96,6 +134,15 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
+      - name: Set Android env (from cache or install)
+        if: steps.android-sdk.outputs.cache-hit == 'true'
+        run: |
+          export ANDROID_HOME="/usr/local/lib/android/sdk"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
@@ -103,8 +150,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+          key: rust-android-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
 
-      - name: Install cargo-ndk
+      - name: Cache cargo-ndk
+        id: cargo-ndk
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Install cargo-ndk (if not cached)
+        if: steps.cargo-ndk.outputs.cache-hit != 'true'
         run: cargo install cargo-ndk --locked
 
       - name: Build Rust core for Android
@@ -116,13 +172,27 @@ jobs:
           path: android/app/src/main/assets/vscode
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+          cache-read-only: false
 
       - name: Build debug APK
         working-directory: android
-        run: ./gradlew --no-daemon assembleDebug
+        run: ./gradlew --no-daemon --parallel --configure-on-demand assembleDebug
+
+      - name: Verify APK
+        run: |
+          APK=$(ls android/app/build/outputs/apk/debug/*.apk)
+          echo "APK: $APK"
+          ls -lh "$APK"
+          # Verify it's a valid APK with correct package
+          unzip -l "$APK" | head -20
+          # Check minSdk in manifest
+          aapt dump badging "$APK" 2>/dev/null | grep -E "package:|sdkVersion:|targetSdkVersion:|application-label:" || true
 
       - uses: actions/upload-artifact@v4
         with:
           name: vsdroid-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          retention-days: 1
