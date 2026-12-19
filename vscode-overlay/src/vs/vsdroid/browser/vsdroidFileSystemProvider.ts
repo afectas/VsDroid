@@ -4,13 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VSBuffer, decodeBase64, encodeBase64 } from '../../base/common/buffer.js';
-import { Event } from '../../base/common/event.js';
-import { Disposable, IDisposable } from '../../base/common/lifecycle.js';
+import { Emitter, Event } from '../../base/common/event.js';
+import { match } from '../../base/common/glob.js';
+import { IDisposable, toDisposable } from '../../base/common/lifecycle.js';
+import { joinPath } from '../../base/common/resources.js';
 import { URI } from '../../base/common/uri.js';
 import {
+	FileChangeType,
 	FileSystemProviderCapabilities,
 	FileSystemProviderErrorCode,
 	FileType,
+	IFileChange,
 	IFileDeleteOptions,
 	IFileOverwriteOptions,
 	IFileSystemProviderWithFileFolderCopyCapability,
@@ -45,6 +49,26 @@ interface INativeDirEntry {
 	readonly kind: 'file' | 'directory';
 }
 
+interface INativeSnapshotEntry {
+	readonly path: string;
+	readonly kind: 'file' | 'directory';
+	readonly mtime: number;
+	readonly size: number;
+}
+
+interface INativeSnapshot {
+	readonly entries: INativeSnapshotEntry[];
+	readonly truncated: boolean;
+}
+
+interface INativeWriteResult {
+	readonly created: boolean;
+}
+
+const WATCH_POLL_INTERVAL = 2500;
+const WATCH_SNAPSHOT_LIMIT = 8000;
+const TEMP_FILE = /(?:^|\/)\.?.*\.vsdroid-[0-9a-f-]+\.tmp$/i;
+
 function nativeBridge(): IVsdroidNativeBridge {
 	const bridge = (globalThis as { vsdroidNative?: IVsdroidNativeBridge }).vsdroidNative;
 	if (!bridge) {
@@ -68,14 +92,76 @@ export class VsdroidFileSystemProvider implements IFileSystemProviderWithFileRea
 	readonly capabilities = FileSystemProviderCapabilities.FileReadWrite
 		| FileSystemProviderCapabilities.FileFolderCopy;
 
+	private readonly _onDidChangeFile = new Emitter<IFileChange[]>();
+	readonly onDidChangeFile = this._onDidChangeFile.event;
+
 	readonly onDidChangeCapabilities = Event.None;
-	readonly onDidChangeFile = Event.None;
 
 	constructor(private readonly logService: ILogService) { }
 
-	watch(_resource: URI, _opts: IWatchOptions): IDisposable {
-		// External changes (USB, other apps) are not watched; the explorer refreshes on demand.
-		return Disposable.None;
+	watch(resource: URI, opts: IWatchOptions): IDisposable {
+		if (resource.scheme !== 'file') {
+			return toDisposable(() => { });
+		}
+		// Android FUSE storage has no reliable inotify for external writers, so the
+		// provider polls a recursive native snapshot and diffs it.
+		const excludes = opts.excludes ?? [];
+		let disposed = false;
+		let previous: Map<string, string> | undefined;
+		let handle: ReturnType<typeof setTimeout> | undefined;
+
+		const isIgnored = (relative: string): boolean => {
+			if (TEMP_FILE.test(relative)) {
+				return true;
+			}
+			return excludes.some(pattern => match(pattern, relative));
+		};
+
+		const poll = async (): Promise<void> => {
+			try {
+				const snapshot = await this.run<INativeSnapshot>('fsSnapshot', resource, { maxEntries: WATCH_SNAPSHOT_LIMIT });
+				const next = new Map<string, string>();
+				for (const entry of snapshot.entries) {
+					if (isIgnored(entry.path)) {
+						continue;
+					}
+					next.set(entry.path, `${entry.kind}:${entry.mtime}:${entry.size}`);
+				}
+				if (previous && !snapshot.truncated) {
+					const changes: IFileChange[] = [];
+					for (const [relative, signature] of next) {
+						const old = previous.get(relative);
+						if (old === undefined) {
+							changes.push({ type: FileChangeType.ADDED, resource: joinPath(resource, ...relative.split('/')) });
+						} else if (old !== signature) {
+							changes.push({ type: FileChangeType.UPDATED, resource: joinPath(resource, ...relative.split('/')) });
+						}
+					}
+					for (const relative of previous.keys()) {
+						if (!next.has(relative)) {
+							changes.push({ type: FileChangeType.DELETED, resource: joinPath(resource, ...relative.split('/')) });
+						}
+					}
+					if (changes.length > 0 && !disposed) {
+						this._onDidChangeFile.fire(changes);
+					}
+				}
+				previous = next;
+			} catch {
+				// The workspace can be briefly unavailable while the app resumes.
+			}
+			if (!disposed) {
+				handle = setTimeout(poll, WATCH_POLL_INTERVAL);
+			}
+		};
+
+		void poll();
+		return toDisposable(() => {
+			disposed = true;
+			if (handle !== undefined) {
+				clearTimeout(handle);
+			}
+		});
 	}
 
 	async stat(resource: URI): Promise<IStat> {
@@ -96,6 +182,7 @@ export class VsdroidFileSystemProvider implements IFileSystemProviderWithFileRea
 
 	async mkdir(resource: URI): Promise<void> {
 		await this.run('fsMkdir', resource);
+		this._onDidChangeFile.fire([{ type: FileChangeType.ADDED, resource }]);
 	}
 
 	async delete(resource: URI, opts: IFileDeleteOptions): Promise<void> {
@@ -103,6 +190,7 @@ export class VsdroidFileSystemProvider implements IFileSystemProviderWithFileRea
 			throw createFileSystemProviderError('Trash is not supported', FileSystemProviderErrorCode.Unavailable);
 		}
 		await this.run('fsDelete', resource, { recursive: opts.recursive });
+		this._onDidChangeFile.fire([{ type: FileChangeType.DELETED, resource }]);
 	}
 
 	async rename(from: URI, to: URI, opts: IFileOverwriteOptions): Promise<void> {
@@ -110,10 +198,15 @@ export class VsdroidFileSystemProvider implements IFileSystemProviderWithFileRea
 			return;
 		}
 		await this.run('fsRename', from, { target: to.path, overwrite: opts.overwrite });
+		this._onDidChangeFile.fire([
+			{ type: FileChangeType.DELETED, resource: from },
+			{ type: FileChangeType.ADDED, resource: to }
+		]);
 	}
 
 	async copy(from: URI, to: URI, opts: IFileOverwriteOptions): Promise<void> {
 		await this.run('fsCopy', from, { target: to.path, overwrite: opts.overwrite });
+		this._onDidChangeFile.fire([{ type: FileChangeType.ADDED, resource: to }]);
 	}
 
 	async readFile(resource: URI): Promise<Uint8Array> {
@@ -123,11 +216,15 @@ export class VsdroidFileSystemProvider implements IFileSystemProviderWithFileRea
 
 	async writeFile(resource: URI, content: Uint8Array, opts: IFileWriteOptions): Promise<void> {
 		const data = encodeBase64(VSBuffer.wrap(content));
-		await this.run('fsWriteFile', resource, {
+		const result = await this.run<INativeWriteResult | undefined>('fsWriteFile', resource, {
 			data,
 			create: opts.create,
 			overwrite: opts.overwrite
 		});
+		this._onDidChangeFile.fire([{
+			type: result?.created ? FileChangeType.ADDED : FileChangeType.UPDATED,
+			resource
+		}]);
 	}
 
 	private async run<T>(op: string, resource: URI, args: Record<string, unknown> = {}): Promise<T> {

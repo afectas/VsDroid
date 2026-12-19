@@ -47,14 +47,20 @@ class WorkspaceFs(workspaceRoot: String) {
                     okNone()
                 }
                 "fsReadFile" -> ok(readFile(args.getString("path")))
+                "fsSnapshot" -> ok(
+                    snapshot(
+                        args.getString("path"),
+                        args.optInt("maxEntries", 8000),
+                    ),
+                )
                 "fsWriteFile" -> {
-                    writeFile(
+                    val created = writeFile(
                         args.getString("path"),
                         args.getString("data"),
                         args.optBoolean("create", true),
                         args.optBoolean("overwrite", true),
                     )
-                    okNone()
+                    ok(JSONObject().put("created", created))
                 }
                 else -> error("Unknown", "unsupported fs operation: $op")
             }
@@ -276,6 +282,65 @@ class WorkspaceFs(workspaceRoot: String) {
         })
     }
 
+    private fun snapshot(rawPath: String, maxEntries: Int): JSONObject {
+        val dir = resolve(rawPath)
+        if (!dir.exists()) {
+            throw FsException("EntryNotFound", "not found: $rawPath")
+        }
+        if (!dir.isDirectory) {
+            throw FsException("EntryNotADirectory", "not a directory: $rawPath")
+        }
+        val base = dir.toPath()
+        val entries = JSONArray()
+        val limit = maxEntries.coerceIn(1, MAX_SNAPSHOT_ENTRIES)
+        var truncated = false
+        Files.walkFileTree(base, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(subject: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (subject == base) {
+                    return FileVisitResult.CONTINUE
+                }
+                if (attrs.isSymbolicLink) {
+                    return FileVisitResult.SKIP_SUBTREE
+                }
+                val name = subject.fileName?.toString() ?: ""
+                if (name in SNAPSHOT_SKIP_DIRS) {
+                    return FileVisitResult.SKIP_SUBTREE
+                }
+                if (entries.length() >= limit) {
+                    truncated = true
+                    return FileVisitResult.TERMINATE
+                }
+                entries.put(snapshotEntry(base, subject, true, attrs))
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFile(subject: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (attrs.isSymbolicLink) {
+                    return FileVisitResult.CONTINUE
+                }
+                if (entries.length() >= limit) {
+                    truncated = true
+                    return FileVisitResult.TERMINATE
+                }
+                entries.put(snapshotEntry(base, subject, false, attrs))
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFileFailed(subject: Path, exc: IOException): FileVisitResult =
+                FileVisitResult.CONTINUE
+        })
+        return JSONObject().put("entries", entries).put("truncated", truncated)
+    }
+
+    private fun snapshotEntry(base: Path, subject: Path, isDirectory: Boolean, attrs: BasicFileAttributes): JSONObject {
+        val relative = base.relativize(subject).toString().replace(File.separatorChar, '/')
+        return JSONObject()
+            .put("path", relative)
+            .put("kind", if (isDirectory) "directory" else "file")
+            .put("mtime", attrs.lastModifiedTime().toMillis())
+            .put("size", if (isDirectory) 0L else attrs.size())
+    }
+
     private fun readFile(rawPath: String): String {
         val file = resolve(rawPath)
         if (!file.exists()) {
@@ -294,7 +359,7 @@ class WorkspaceFs(workspaceRoot: String) {
         }
     }
 
-    private fun writeFile(rawPath: String, encoded: String, create: Boolean, overwrite: Boolean) {
+    private fun writeFile(rawPath: String, encoded: String, create: Boolean, overwrite: Boolean): Boolean {
         val data = try {
             Base64.decode(encoded, Base64.DEFAULT)
         } catch (_: IllegalArgumentException) {
@@ -338,6 +403,7 @@ class WorkspaceFs(workspaceRoot: String) {
         } finally {
             temp.delete()
         }
+        return !exists
     }
 
     private fun mapIo(e: Throwable, fallback: String): FsException {
@@ -357,5 +423,7 @@ class WorkspaceFs(workspaceRoot: String) {
 
     private companion object {
         const val MAX_FILE_BYTES = 64 * 1024 * 1024
+        const val MAX_SNAPSHOT_ENTRIES = 20000
+        val SNAPSHOT_SKIP_DIRS = setOf(".git", "node_modules", ".gradle", ".build")
     }
 }
