@@ -99,8 +99,33 @@ def patch_product_json(vscode_root: Path) -> None:
     product.update(BRANDING)
     # Offline build: no marketplace, no telemetry.
     product.pop("extensionsGallery", None)
-    # defaultChatAgent must exist (empty string) or onboarding throws.
-    product["defaultChatAgent"] = ""
+    # defaultChatAgent must be a valid object (not empty string) because
+    # onboardingVariationA.ts accesses: defaultChat.provider.default.name,
+    # defaultChat.termsStatementUrl, defaultChat.privacyStatementUrl,
+    # defaultChat.providerUriSetting, defaultChat.provider.enterprise.id/name,
+    # defaultChat.publicCodeMatchesUrl. Provide a minimal dummy object.
+    product["defaultChatAgent"] = {
+        "extensionId": "",
+        "chatExtensionId": "",
+        "chatExtensionOutputId": "",
+        "chatExtensionOutputExtensionStateCommand": "",
+        "documentationUrl": "",
+        "termsStatementUrl": "",
+        "privacyStatementUrl": "",
+        "skusDocumentationUrl": "",
+        "optimizeUsageDocumentationUrl": "",
+        "publicCodeMatchesUrl": "",
+        "managePlanUrl": "",
+        "upgradePlanUrl": "",
+        "signUpUrl": "",
+        "provider": {
+            "default": {"id": "", "name": ""},
+            "enterprise": {"id": "", "name": ""},
+            "google": {"id": "", "name": ""},
+            "apple": {"id": "", "name": ""},
+        },
+        "providerUriSetting": "",
+    }
     for key in AI_AGENT_PRODUCT_KEYS_REMOVE:
         product.pop(key, None)
     product["enableTelemetry"] = False
