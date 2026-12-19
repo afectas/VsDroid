@@ -151,13 +151,28 @@ window.vsdroidBack = () => {
 
 // --- Arranque ---------------------------------------------------------------
 
-const workbenchReady = create(workbenchHost, {
+// create() devuelve IDisposable (cleanup), NO Promise. El workbench arranca en background.
+// Esperamos a que esté listo detectando la clase .monaco-workbench en el host.
+const workbenchDisposable = create(workbenchHost, {
 	workspaceProvider,
 	enableWorkspaceTrust: false,
 	configurationDefaults: MOBILE_DEFAULTS
 });
 
-workbenchReady.then(() => {
+function waitForWorkbenchReady(): Promise<void> {
+	return new Promise(resolve => {
+		const check = () => {
+			if (monacoWorkbench()) {
+				resolve();
+			} else {
+				requestAnimationFrame(check);
+			}
+		};
+		check();
+	});
+}
+
+waitForWorkbenchReady().then(() => {
 	const bootStatus = document.getElementById('vsdroid-boot-status');
 	if (bootStatus) {
 		bootStatus.remove();
