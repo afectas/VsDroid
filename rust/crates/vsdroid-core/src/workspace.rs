@@ -38,7 +38,7 @@ pub struct FileNode {
 }
 
 pub fn is_ignored(name: &str) -> bool {
-    DEFAULT_IGNORED.iter().any(|ignored| *ignored == name)
+    DEFAULT_IGNORED.contains(&name)
 }
 
 /// Lista el árbol de `root` hasta `max_depth` niveles (limitado a `MAX_TREE_DEPTH`).

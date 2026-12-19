@@ -52,12 +52,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'pnpm'
-          cache-dependency-path: |
-            .build/vscode/package.json
-            .build/vscode/pnpm-lock.yaml
-            .build/vscode/build/package.json
-            .build/vscode/build/pnpm-lock.yaml
 
       - name: Install pnpm
         run: npm install -g pnpm@12.26.0
