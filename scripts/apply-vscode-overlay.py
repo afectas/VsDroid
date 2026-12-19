@@ -29,12 +29,11 @@ from vscode_web_targets import (
     WEB_EXTENSION_SCRIPTS,
 )
 
-# product.json keys of the built-in AI agent (Copilot/Chat machinery). Removed
-# for the Phase 1 offline build; consumers guard with ternaries on
-# product.defaultChatAgent, so an absent key degrades to an empty set. See
-# archive/ai-agent/README.md for how to bring them back.
-AI_AGENT_PRODUCT_KEYS = (
-    "defaultChatAgent",
+# product.json keys of the built-in AI agent (Copilot/Chat machinery).
+# defaultChatAgent must remain as an empty string ("") because onboardingVariationA.ts:87
+# does assertDefined(product.defaultChatAgent) and throws if missing.
+# The other three are removed; see archive/ai-agent/README.md for how to bring them back.
+AI_AGENT_PRODUCT_KEYS_REMOVE = (
     "agentsTelemetryAppName",
     "voiceWsUrl",
     "sessionsWindowAllowedExtensions",
@@ -98,9 +97,11 @@ def patch_product_json(vscode_root: Path) -> None:
     product_path = vscode_root / "product.json"
     product = json.loads(product_path.read_text(encoding="utf-8"))
     product.update(BRANDING)
-    # Offline build: no marketplace, no telemetry, no built-in AI agent.
+    # Offline build: no marketplace, no telemetry.
     product.pop("extensionsGallery", None)
-    for key in AI_AGENT_PRODUCT_KEYS:
+    # defaultChatAgent must exist (empty string) or onboarding throws.
+    product["defaultChatAgent"] = ""
+    for key in AI_AGENT_PRODUCT_KEYS_REMOVE:
         product.pop(key, None)
     product["enableTelemetry"] = False
     product_path.write_text(json.dumps(product, indent="\t", ensure_ascii=False) + "\n", encoding="utf-8")
